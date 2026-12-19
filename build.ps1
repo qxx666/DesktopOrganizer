@@ -93,8 +93,11 @@ else {
 }
 
 # ---------------------------------------------------------------- 还原
+# 必须带 -r（runtime identifier）：否则 restore 生成的 assets 文件里没有对应
+# 平台的目标，紧接着 build 的 --no-restore 就会报 NETSDK1047。CI 的 build.yml
+# 也是这么写的，本地脚本要保持一致，否则干净机器上第一次构建必挂。
 Write-Step '还原 NuGet 依赖'
-& $dotnet restore $ProjectFile
+& $dotnet restore $ProjectFile -r $Runtime
 if ($LASTEXITCODE -ne 0) { throw '还原失败。' }
 
 # ---------------------------------------------------------------- 编译
