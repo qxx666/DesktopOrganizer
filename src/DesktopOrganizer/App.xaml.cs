@@ -99,6 +99,10 @@ public partial class App : Application
         var silent = Array.Exists(e.Args, a =>
             a.Equals("--silent", StringComparison.OrdinalIgnoreCase));
 
+        // 配置保存失败时用托盘气泡提示。必须在 ZoneManager.Initialize 之前订阅，
+        // 启动过程中的第一次保存失败也能被捕获；_tray 尚未创建时 lambda 判空静默跳过。
+        ConfigService.SaveFailed += message => _tray?.ShowBalloon("配置保存失败", message);
+
         try
         {
             ZoneManager.Instance.Initialize();

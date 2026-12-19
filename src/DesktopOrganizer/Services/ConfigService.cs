@@ -19,6 +19,13 @@ public static class ConfigService
     public static string DefaultRootFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "DesktopZones");
 
+    /// <summary>
+    /// 保存失败时触发（参数为给用户看的提示文本）。
+    /// 保存失败不该打断用户操作，但完全静默会让用户精心调整的布局悄悄丢失——
+    /// App 层订阅此事件后用托盘气泡提醒用户。
+    /// </summary>
+    public static event Action<string>? SaveFailed;
+
     private static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,
@@ -64,9 +71,11 @@ public static class ConfigService
             File.WriteAllText(tmp, json);
             File.Move(tmp, ConfigPath, overwrite: true);
         }
-        catch
+        catch (Exception ex)
         {
-            // 保存失败不应打断用户操作
+            // 保存失败不应打断用户操作，但也不能完全静默——
+            // 否则用户调整的布局丢了都不知道原因。通知订阅方（App → 托盘气泡）提醒。
+            SaveFailed?.Invoke("布局配置没能写入磁盘，最近一次的调整可能在重启后丢失。\n\n原因：" + ex.Message);
         }
     }
 

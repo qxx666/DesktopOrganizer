@@ -11,6 +11,9 @@ namespace DesktopOrganizer.Services;
 /// <summary>
 /// 通过 Windows Shell 取文件 / 文件夹的真实图标（48x48），并做缓存。
 /// 取不到时逐级降级，绝不抛异常。
+/// 列表刷新已改为后台线程执行，本类的取图调用可能来自线程池——
+/// 除 ImageList 串行化锁外，所有 Win32 调用（SHGetFileInfo 等）本身线程安全，
+/// 返回的 BitmapSource 一律 Freeze 后再出缓存，可安全跨线程使用。
 /// </summary>
 public static class ShellIconService
 {
@@ -20,6 +23,12 @@ public static class ShellIconService
     private const int CacheLimit = 600;
 
     private static readonly ConcurrentDictionary<string, BitmapSource> Cache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Shell 系统级 ImageList 是进程内共享的 COM 对象，跨线程并发调用 GetIcon
+    /// 没有官方线程安全保证。分区列表刷新放到后台线程后，这里加锁串行化。
+    /// </summary>
+    private static readonly object ImageListGate = new();
 
     private static NativeMethods.IImageList? _imageListExLarge;
     private static bool _imageListProbed;
@@ -92,27 +101,37 @@ public static class ShellIconService
     {
         get
         {
+            // 列表刷新已放到后台线程，首次探测可能被并发触发：
+            // 用同一把锁保证 SHGetImageList 只执行一次，避免拿到两个引用泄漏一个
             if (_imageListProbed)
             {
                 return _imageListExLarge;
             }
 
-            _imageListProbed = true;
-            try
+            lock (ImageListGate)
             {
-                var iid = IID_IImageList;
-                if (NativeMethods.SHGetImageList(
-                        NativeMethods.SHIL_EXTRALARGE, ref iid, out var list) == 0 && list != null)
+                if (_imageListProbed)
                 {
-                    _imageListExLarge = list;
+                    return _imageListExLarge;
                 }
-            }
-            catch
-            {
-                _imageListExLarge = null;
-            }
 
-            return _imageListExLarge;
+                try
+                {
+                    var iid = IID_IImageList;
+                    if (NativeMethods.SHGetImageList(
+                            NativeMethods.SHIL_EXTRALARGE, ref iid, out var list) == 0 && list != null)
+                    {
+                        _imageListExLarge = list;
+                    }
+                }
+                catch
+                {
+                    _imageListExLarge = null;
+                }
+
+                _imageListProbed = true;
+                return _imageListExLarge;
+            }
         }
     }
 
@@ -144,8 +163,14 @@ public static class ShellIconService
                 return null;
             }
 
+            // ImageList 是进程内 COM 对象，加锁串行化跨线程的 GetIcon 调用
             var hIcon = IntPtr.Zero;
-            var hr = list.GetIcon(info.iIcon, NativeMethods.ILD_TRANSPARENT, ref hIcon);
+            int hr;
+            lock (ImageListGate)
+            {
+                hr = list.GetIcon(info.iIcon, NativeMethods.ILD_TRANSPARENT, ref hIcon);
+            }
+
             if (hr != 0 || hIcon == IntPtr.Zero)
             {
                 return null;

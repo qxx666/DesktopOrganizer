@@ -67,6 +67,58 @@ internal static class NativeMethods
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     internal static extern int SHFileOperation(ref SHFILEOPSTRUCT lpFileOp);
 
+    // ---------- IFileOperation（Vista+ 的现代 Shell 操作接口，回收站语义更完整） ----------
+
+    /// <summary>IShellItem 的 IID（SHCreateItemFromParsingName 用）。</summary>
+    internal static readonly Guid IID_IShellItem = new("43826D3E-E722-426A-8304-0FB9B737DB6D");
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    internal static extern int SHCreateItemFromParsingName(
+        [MarshalAs(UnmanagedType.LPWStr)] string pszPath,
+        IntPtr pbc,
+        ref Guid riid,
+        out IntPtr ppv);
+
+    /// <summary>CLSID_FileOperation：通过 CoCreateInstance 创建 IFileOperation 实例。</summary>
+    [ComImport]
+    [Guid("3AD05575-8857-4850-9277-11B85BDB8E09")]
+    internal sealed class CFileOperation
+    {
+    }
+
+    /// <summary>
+    /// IFileOperation（Vista+）。方法声明顺序必须与 COM vtable 完全一致，
+    /// 中间暂不使用的方法也要占位，绝不可省略。未用到的接口参数用 IntPtr 占位。
+    /// </summary>
+    [ComImport]
+    [Guid("947AAB5F-0A5C-4C13-B4D6-73BF5152C70C")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IFileOperation
+    {
+        [PreserveSig] int Advise(IntPtr pfops, out uint pdwCookie);
+        [PreserveSig] int Unadvise(uint dwCookie);
+        [PreserveSig] int SetOperationFlags(uint dwOperationFlags);
+        [PreserveSig] int SetProgressObject(IntPtr pop);
+        [PreserveSig] int SetProgressDialog(IntPtr popd);
+        [PreserveSig] int SetProperties(IntPtr popArray);
+        [PreserveSig] int SetOwnerWindow(IntPtr hwndOwner);
+        [PreserveSig] int ApplyPropertiesToItem(IntPtr psiItem);
+        [PreserveSig] int ApplyPropertiesToItems(IntPtr penp);
+        [PreserveSig] int RenameItem(IntPtr psiItem, [MarshalAs(UnmanagedType.LPWStr)] string pszNewName, IntPtr pfopsItem);
+        [PreserveSig] int RenameItems(IntPtr pUnkItems, [MarshalAs(UnmanagedType.LPWStr)] string pszNewName);
+        [PreserveSig] int MoveItem(IntPtr psiItem, IntPtr psiDestinationFolder, [MarshalAs(UnmanagedType.LPWStr)] string pszNewName, IntPtr pfopsItem);
+        [PreserveSig] int MoveItems(IntPtr punkItems, IntPtr psiDestinationFolder, IntPtr pfops);
+        [PreserveSig] int CopyItem(IntPtr psiItem, IntPtr psiDestinationFolder, [MarshalAs(UnmanagedType.LPWStr)] string pszNewName, IntPtr pfopsItem);
+        [PreserveSig] int CopyItems(IntPtr punkItems, IntPtr psiDestinationFolder, IntPtr pfops);
+        [PreserveSig] int DeleteItem(IntPtr psiItem, IntPtr pfopsItem);
+        [PreserveSig] int DeleteItems(IntPtr punkItems, IntPtr pfops);
+        [PreserveSig] int NewItem(IntPtr psiDestinationFolder, uint dwFileAttributes, [MarshalAs(UnmanagedType.LPWStr)] string pszName, [MarshalAs(UnmanagedType.LPWStr)] string pszTemplateName, IntPtr pfopsItem);
+        [PreserveSig] int PerformOperations();
+        [PreserveSig] int StopOperations();
+        [PreserveSig] int GetAnyOperationsAborted([MarshalAs(UnmanagedType.Bool)] out bool pfAnyOperationsAborted);
+        [PreserveSig] int Destroy();
+    }
+
     // ---------- 窗口层级 ----------
 
     internal static readonly IntPtr HWND_BOTTOM = new(1);

@@ -108,7 +108,11 @@ public sealed class NaturalNameComparer : IComparer<string>
                 return xDigit ? -1 : 1;
             }
 
-            // 两边都非数字（含中文）：整块提取后按不区分大小写比较
+            // 两边都非数字（含中文）：整块比较。
+            // 不再实际切 Substring——大列表排序时每次比较都要分配两段字符串，
+            // GC 压力明显；改为直接在原字符串上用索引做零分配的
+            // OrdinalIgnoreCase 折叠比较，语义与原来的
+            // string.Compare(x.Substring(...), y.Substring(...), OrdinalIgnoreCase) 一致。
             int xStart = i, yStart = j;
             while (i < x.Length && !char.IsDigit(x[i]))
             {
@@ -120,10 +124,7 @@ public sealed class NaturalNameComparer : IComparer<string>
                 j++;
             }
 
-            int cmp = string.Compare(
-                x.Substring(xStart, i - xStart),
-                y.Substring(yStart, j - yStart),
-                StringComparison.OrdinalIgnoreCase);
+            int cmp = CompareRangeOrdinalIgnoreCase(x, xStart, i, y, yStart, j);
             if (cmp != 0)
             {
                 return cmp;
@@ -141,5 +142,33 @@ public sealed class NaturalNameComparer : IComparer<string>
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// 对 x[xStart, xEnd) 与 y[yStart, yEnd) 区间做逐字符 OrdinalIgnoreCase 比较（零字符串分配）。
+    /// 语义对齐 string.Compare(..., OrdinalIgnoreCase)：每个字符按 Unicode 简单大写折叠后
+    /// 比较 code unit，前缀相同时更短的一方在前。
+    /// 注：极少数 Unicode 字符（如开尔文符号 K）的折叠在 ToUpperInvariant 与
+    /// OrdinalIgnoreCase 之间存在细微差异，对文件名排序无实际影响。
+    /// </summary>
+    private static int CompareRangeOrdinalIgnoreCase(string x, int xStart, int xEnd, string y, int yStart, int yEnd)
+    {
+        int i = xStart, j = yStart;
+        while (i < xEnd && j < yEnd)
+        {
+            int cx = char.ToUpperInvariant(x[i]);
+            int cy = char.ToUpperInvariant(y[j]);
+            if (cx != cy)
+            {
+                return cx < cy ? -1 : 1;
+            }
+
+            i++;
+            j++;
+        }
+
+        var xLen = xEnd - xStart;
+        var yLen = yEnd - yStart;
+        return xLen.CompareTo(yLen);
     }
 }

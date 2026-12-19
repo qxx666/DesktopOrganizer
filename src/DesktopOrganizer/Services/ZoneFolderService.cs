@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace DesktopOrganizer.Services;
 
@@ -211,11 +213,19 @@ public static class ZoneFolderService
         }
     }
 
+    /// <summary>搬运进度（每处理完一项上报一次）。</summary>
+    public readonly record struct MoveProgress(int Processed, int Total, int Moved, int Skipped, int Failed, string LastItem);
+
     /// <summary>
     /// 把一批路径移动进目标目录。已经在目标目录里的会被跳过（而不是报错）。
     /// 不做任何删除操作，移动失败时原文件保持不动。
+    /// progress 可选：传入时每处理完一项上报一次（含「第 x/y 项」与文件名），
+    /// 供界面显示逐项进度；Progress&lt;T&gt; 在创建线程捕获同步上下文，Report 会自动封送回 UI 线程。
     /// </summary>
-    public static MoveResult MoveInto(IEnumerable<string> sources, string targetFolder)
+    public static MoveResult MoveInto(
+        IEnumerable<string> sources,
+        string targetFolder,
+        IProgress<MoveProgress>? progress = null)
     {
         if (!EnsureFolder(targetFolder))
         {
@@ -227,12 +237,18 @@ public static class ZoneFolderService
         var failed = 0;
         var firstError = string.Empty;
 
-        foreach (var source in sources)
+        // 先物化源列表：既保证枚举期间磁盘变化的安全，也拿到总数用于进度显示
+        var sourceList = sources as IList<string> ?? new List<string>(sources);
+        var total = sourceList.Count;
+        var processed = 0;
+
+        foreach (var source in sourceList)
         {
             try
             {
                 if (string.IsNullOrWhiteSpace(source))
                 {
+                    // 与原实现保持一致：空白路径不计入统计，直接跳过
                     continue;
                 }
 
@@ -277,12 +293,24 @@ public static class ZoneFolderService
                     firstError = ex.Message;
                 }
             }
+            finally
+            {
+                // continue / 异常路径都会经过这里：每处理完一项就上报一次进度
+                processed++;
+                progress?.Report(new MoveProgress(
+                    processed, total, moved, skipped, failed,
+                    string.IsNullOrWhiteSpace(source) ? string.Empty : Path.GetFileName(source)));
+            }
         }
 
         return new MoveResult(moved, skipped, failed, firstError);
     }
 
-    /// <summary>把文件移到回收站。失败时返回 false，绝不直接永久删除。</summary>
+    /// <summary>
+    /// 把文件移到回收站。失败时返回 false，绝不直接永久删除。
+    /// 优先走 IFileOperation（Vista+ 的现代 Shell 接口，回收站语义与进度体验更完整）；
+    /// 非 STA 线程或 COM 不可用时退回传统 SHFileOperation 兜底。
+    /// </summary>
     public static bool MoveToRecycleBin(string path)
     {
         try
@@ -292,6 +320,95 @@ public static class ZoneFolderService
                 return false;
             }
 
+            if (TryMoveToRecycleBinViaFileOperation(path))
+            {
+                return true;
+            }
+
+            return MoveToRecycleBinLegacy(path);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>用 IFileOperation 把单个路径删除进回收站。任何一步失败都返回 false 交给兜底路径。</summary>
+    private static bool TryMoveToRecycleBinViaFileOperation(string path)
+    {
+        // IFileOperation 官方要求在 STA 线程使用。删除动作来自 UI 菜单（STA），
+        // 后台线程调用时退回老接口，不在非 STA 线程冒险。
+        if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
+        {
+            return false;
+        }
+
+        IntPtr shellItem = IntPtr.Zero;
+
+        try
+        {
+            if (Activator.CreateInstance(typeof(NativeMethods.CFileOperation))
+                is not NativeMethods.IFileOperation operation)
+            {
+                return false;
+            }
+
+            var iidShellItem = NativeMethods.IID_IShellItem;
+            if (NativeMethods.SHCreateItemFromParsingName(path, IntPtr.Zero, ref iidShellItem, out shellItem) != 0 ||
+                shellItem == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            // 与老接口一致的静默、免确认、可撤销（回收站）语义
+            operation.SetOperationFlags(
+                NativeMethods.FOF_ALLOWUNDO
+                | NativeMethods.FOF_NOCONFIRMATION
+                | NativeMethods.FOF_NOERRORUI
+                | NativeMethods.FOF_SILENT);
+
+            operation.DeleteItem(shellItem, IntPtr.Zero);
+
+            if (operation.PerformOperations() != 0)
+            {
+                return false;
+            }
+
+            operation.GetAnyOperationsAborted(out var aborted);
+            if (aborted)
+            {
+                // 用户在系统进度里点了取消：视为未删除，与老接口行为一致
+                return false;
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            // SHCreateItemFromParsingName 返回的接口指针带引用计数，用完必须释放
+            if (shellItem != IntPtr.Zero)
+            {
+                try
+                {
+                    Marshal.Release(shellItem);
+                }
+                catch
+                {
+                    // ignore
+                }
+            }
+        }
+    }
+
+    /// <summary>传统 SHFileOperation 回收站删除：非 STA 线程 / IFileOperation 不可用时的兜底。</summary>
+    private static bool MoveToRecycleBinLegacy(string path)
+    {
+        try
+        {
             var op = new NativeMethods.SHFILEOPSTRUCT
             {
                 hwnd = IntPtr.Zero,
